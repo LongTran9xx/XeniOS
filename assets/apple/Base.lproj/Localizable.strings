@@ -6639,9 +6639,6 @@
 /* settings hub view controller: footer under the links */
 "XeniOS is one of several apps with dedication keeping the memory of \"Lily\" alive 11/03/2023" = "XeniOS is one of several apps with dedication keeping the memory of \"Lily\" alive 11/03/2023";
 
-/* Built-in JIT: why it is unavailable (LiveContainer) */
-"XeniOS is running inside LiveContainer, which can't start the JIT helper. Use StikDebug, with Use LiveContainer's Bundle ID turned on in LiveContainer." = "XeniOS is running inside LiveContainer, which can't start the JIT helper. Use StikDebug, with Use LiveContainer's Bundle ID turned on in LiveContainer.";
-
 /* Alert message: launch could not be queued
    Alert message: launch failed */
 "XeniOS isn't ready yet. Try again." = "XeniOS isn't ready yet. Try again.";
