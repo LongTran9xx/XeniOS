@@ -1439,7 +1439,11 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
                                                       @"zar conversion coordinator: detail text"),
                                     static_cast<unsigned long>(completed),
                                     static_cast<unsigned long>(safe_total),
-                                    safe_total == 1 ? @"" : @"s", percent] retain];
+                                    safe_total == 1 ? @""
+                                                    : NSLocalizedStringWithDefaultValue(
+                                                          @"plural.s", nil, [NSBundle mainBundle],
+                                                          @"s", @"English plural suffix"),
+                                    percent] retain];
   } else {
     phase_ = XeniaIOSZarPreflightPhaseReady;
     summary_show_spinner_ = NO;
