@@ -220,12 +220,8 @@ static void PairingAdvertisementReply(DNSServiceRef __unused service,
   return NSLocalizedString(@"Built-in JIT is for iPhone and iPad.",
                            @"Built-in JIT: why it is unavailable (not an iOS device)");
 #else
-  if (std::getenv("LC_HOME_PATH")) {
-    return NSLocalizedString(
-        @"XeniOS is running inside LiveContainer, which can't start the JIT helper. Use "
-        @"StikDebug, with Use LiveContainer's Bundle ID turned on in LiveContainer.",
-        @"Built-in JIT: why it is unavailable (LiveContainer)");
-  }
+  // LiveContainer: needs Helper Process Support for this app; if it is off,
+  // starting the helper fails and that error is shown.
   if (!HelperBundleIdentifier()) {
     return NSLocalizedString(
         @"This install of XeniOS doesn't include its JIT helper. Reinstall it and keep app "
