@@ -179,6 +179,10 @@ add_custom_command(TARGET xenia-app POST_BUILD
   COMMAND plutil -convert binary1
           -o "${_xe_ios_resources}/Base.lproj/Localizable.strings"
           "${PROJECT_SOURCE_DIR}/assets/apple/Base.lproj/Localizable.strings"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_xe_ios_resources}/vi.lproj"
+  COMMAND plutil -convert binary1
+          -o "${_xe_ios_resources}/vi.lproj/Localizable.strings"
+          "${PROJECT_SOURCE_DIR}/assets/apple/vi.lproj/Localizable.strings"
   VERBATIM)
 # The crash reporter extension (iOS 27): the system runs it after XeniOS
 # crashes, and it reads xe_ios_crash_context from the crashed process. It goes in
