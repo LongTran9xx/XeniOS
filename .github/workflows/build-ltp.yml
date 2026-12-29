@@ -193,7 +193,8 @@ jobs:
           build() {
             ./tools/build_apple_release.sh \
               --ios-build-dir build-ios --out scratch/artifacts --channel release \
-              --version 2.4.10 --build-number 12751 --stage stable 2>&1 | tee -a build.log
+              --version 2.4.10 --build-number 12751 --stage stable \
+              --ios-bundle-id com.xemios.longtran 2>&1 | tee -a build.log
           }
           ok() { build && test -f scratch/artifacts/xenios_ios_iphone_ipad.ipa; }
           ok && exit 0
