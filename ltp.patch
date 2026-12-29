@@ -88297,18 +88297,175 @@ index 5382dacaa..3a2616ce4 100644
      phase_ = XeniaIOSZarPreflightPhaseReady;
      summary_show_spinner_ = NO;
 diff --git a/src/xenia/ui/ios/settings/ios_settings_hub_view_controller.mm b/src/xenia/ui/ios/settings/ios_settings_hub_view_controller.mm
-index 3e6395031..3947d3904 100644
+index 3e6395031..a02bf41cb 100644
 --- a/src/xenia/ui/ios/settings/ios_settings_hub_view_controller.mm
 +++ b/src/xenia/ui/ios/settings/ios_settings_hub_view_controller.mm
-@@ -9,6 +9,7 @@
+@@ -9,7 +9,9 @@
  
  #import "xenia/ui/ios/settings/ios_settings_hub_view_controller.h"
  
 +#import <AVFoundation/AVFoundation.h>
  #import <GameController/GameController.h>
++#import <objc/runtime.h>
  
  #include <algorithm>
-@@ -1400,6 +1401,143 @@ titleForFooterInSection:(NSInteger)section {
+ #include <utility>
+@@ -155,6 +157,146 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubCategoryKind) {
+   XeniaSettingsHubCategoryKindLink,  // Opens `url` outside the app.
+ };
+ 
++// Long Tran Port: optional cyberpunk theme (chamfered neon frame on every list row).
++static BOOL XeLtpCyberOn(void) {
++  return [[NSUserDefaults standardUserDefaults] boolForKey:@"ltp.cyberpunk"];
++}
++static UIColor* XeLtpRGB(CGFloat r, CGFloat g, CGFloat b) {
++  return [UIColor colorWithRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1.0];
++}
++
++@interface XeLtpFrameView : UIView
++@end
++@implementation XeLtpFrameView {
++  CAShapeLayer* fill_;
++  CAShapeLayer* line_;
++  CAGradientLayer* gradient_;
++}
++- (instancetype)initWithFrame:(CGRect)frame {
++  if ((self = [super initWithFrame:frame])) {
++    self.userInteractionEnabled = NO;
++    fill_ = [CAShapeLayer layer];
++    fill_.fillColor = XeLtpRGB(31, 23, 72).CGColor;
++    fill_.shadowColor = XeLtpRGB(170, 70, 245).CGColor;
++    fill_.shadowOpacity = 0.7;
++    fill_.shadowRadius = 5.0;
++    fill_.shadowOffset = CGSizeZero;
++    [self.layer addSublayer:fill_];
++    gradient_ = [CAGradientLayer layer];
++    gradient_.colors = @[
++      (id)XeLtpRGB(50, 230, 255).CGColor, (id)XeLtpRGB(170, 70, 245).CGColor,
++      (id)XeLtpRGB(255, 235, 75).CGColor, (id)XeLtpRGB(170, 70, 245).CGColor
++    ];
++    gradient_.startPoint = CGPointMake(0.0, 0.5);
++    gradient_.endPoint = CGPointMake(1.0, 0.5);
++    line_ = [CAShapeLayer layer];
++    line_.fillColor = [UIColor clearColor].CGColor;
++    line_.strokeColor = [UIColor blackColor].CGColor;
++    line_.lineWidth = 2.0;
++    gradient_.mask = line_;
++    [self.layer addSublayer:gradient_];
++  }
++  return self;
++}
++- (void)layoutSubviews {
++  [super layoutSubviews];
++  CGRect r = CGRectInset(self.bounds, 2.0, 2.0);
++  CGFloat c = MIN(12.0, r.size.height / 3.0);
++  UIBezierPath* path = [UIBezierPath bezierPath];
++  [path moveToPoint:CGPointMake(CGRectGetMinX(r) + c, CGRectGetMinY(r))];
++  [path addLineToPoint:CGPointMake(CGRectGetMaxX(r), CGRectGetMinY(r))];
++  [path addLineToPoint:CGPointMake(CGRectGetMaxX(r), CGRectGetMaxY(r) - c)];
++  [path addLineToPoint:CGPointMake(CGRectGetMaxX(r) - c, CGRectGetMaxY(r))];
++  [path addLineToPoint:CGPointMake(CGRectGetMinX(r), CGRectGetMaxY(r))];
++  [path addLineToPoint:CGPointMake(CGRectGetMinX(r), CGRectGetMinY(r) + c)];
++  [path closePath];
++  fill_.path = path.CGPath;
++  line_.path = path.CGPath;
++  gradient_.frame = self.bounds;
++}
++@end
++
++static void XeLtpDecorate(UIView* cell) {
++  XeLtpFrameView* frame = nil;
++  for (UIView* view in cell.subviews) {
++    if ([view isKindOfClass:[XeLtpFrameView class]]) frame = (XeLtpFrameView*)view;
++  }
++  if (!XeLtpCyberOn()) {
++    [frame removeFromSuperview];
++    return;
++  }
++  if (!frame) {
++    frame = [[[XeLtpFrameView alloc] initWithFrame:cell.bounds] autorelease];
++    [cell insertSubview:frame atIndex:0];
++  }
++  frame.frame = cell.bounds;
++  [cell sendSubviewToBack:frame];
++  UIBackgroundConfiguration* clear = [UIBackgroundConfiguration clearConfiguration];
++  if ([cell isKindOfClass:[UITableViewCell class]]) {
++    UITableViewCell* row = (UITableViewCell*)cell;
++    if (![row.backgroundConfiguration isEqual:clear]) row.backgroundConfiguration = clear;
++  } else {
++    UICollectionViewCell* item = (UICollectionViewCell*)cell;
++    if (![item.backgroundConfiguration isEqual:clear]) item.backgroundConfiguration = clear;
++  }
++}
++
++static void XeLtpHook(Class cls, void (^after)(id)) {
++  SEL sel = @selector(layoutSubviews);
++  Method method = class_getInstanceMethod(cls, sel);
++  IMP original = method_getImplementation(method);
++  IMP replacement = imp_implementationWithBlock(^(id view) {
++    reinterpret_cast<void (*)(id, SEL)>(original)(view, sel);
++    after(view);
++  });
++  if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
++    method_setImplementation(method, replacement);
++  }
++}
++
++__attribute__((constructor)) static void XeLtpInstallTheme(void) {
++  XeLtpHook([UITableViewCell class], ^(id view) {
++    XeLtpDecorate(view);
++  });
++  XeLtpHook([UICollectionViewListCell class], ^(id view) {
++    XeLtpDecorate(view);
++  });
++  XeLtpHook([UITableView class], ^(id view) {
++    UITableView* table = view;
++    if (!XeLtpCyberOn()) return;
++    if (table.separatorStyle != UITableViewCellSeparatorStyleNone) {
++      table.separatorStyle = UITableViewCellSeparatorStyleNone;
++    }
++    // Tables drawn over game art stay see-through.
++    UIColor* dark = XeLtpRGB(7, 4, 18);
++    if (CGColorGetAlpha(table.backgroundColor.CGColor) > 0.5 &&
++        ![table.backgroundColor isEqual:dark]) {
++      table.backgroundColor = dark;
++    }
++  });
++}
++
++static UIView* XeLtpThemeToggle(void) {
++  UIView* box = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, 64)] autorelease];
++  UILabel* label = [[[UILabel alloc] initWithFrame:CGRectMake(24, 0, 240, 64)] autorelease];
++  label.text = @"Giao diện Cyberpunk";
++  label.font = [UIFont boldSystemFontOfSize:17.0];
++  label.textColor = XeLtpRGB(50, 230, 255);
++  [box addSubview:label];
++  UISwitch* toggle = [[[UISwitch alloc] initWithFrame:CGRectMake(285, 16, 51, 31)] autorelease];
++  toggle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
++  toggle.on = XeLtpCyberOn();
++  toggle.onTintColor = XeLtpRGB(170, 70, 245);
++  [toggle addAction:[UIAction actionWithHandler:^(UIAction* action) {
++            UISwitch* sender = (UISwitch*)action.sender;
++            [[NSUserDefaults standardUserDefaults] setBool:sender.on forKey:@"ltp.cyberpunk"];
++          }]
++      forControlEvents:UIControlEventValueChanged];
++  [box addSubview:toggle];
++  return box;
++}
++
++
+ @interface XeniaSettingsHubItem : NSObject
+ @property(nonatomic, assign) XeniaSettingsHubCategoryKind kind;
+ @property(nonatomic, copy) NSString* title;
+@@ -390,6 +532,7 @@ static XeniaSettingsHubItem* XeniaSettingsResultItem(const IOSConfigSearchEntry&
+   self = [super initWithStyle:UITableViewStyleInsetGrouped];
+   if (self) {
+     self.title = NSLocalizedString(@"Appearance", nil);
++    self.tableView.tableHeaderView = XeLtpThemeToggle();
+     on_status_ = [on_status copy];
+   }
+   return self;
+@@ -1400,6 +1543,143 @@ titleForFooterInSection:(NSInteger)section {
  - (UIViewController*)makeRawDetailControllerForItem:(XeniaSettingsHubItem*)item;
  @end
  
@@ -88352,9 +88509,9 @@ index 3e6395031..3947d3904 100644
 +    NSURL* url = [[NSBundle mainBundle] URLForResource:@"ltp_logo" withExtension:@"mp4"];
 +    if (url) {
 +      player_ = [[AVQueuePlayer alloc] init];
-+      looper_ = [[AVPlayerLooper alloc] initWithPlayer:player_
-+                                          templateItem:[AVPlayerItem playerItemWithURL:url]
-+                                             timeRange:kCMTimeRangeInvalid];
++      looper_ = [[AVPlayerLooper
++          playerLooperWithPlayer:player_
++                    templateItem:[AVPlayerItem playerItemWithURL:url]] retain];
 +      video_ = [[AVPlayerLayer playerLayerWithPlayer:player_] retain];
 +      [self.layer addSublayer:video_];
 +    }
@@ -88452,7 +88609,7 @@ index 3e6395031..3947d3904 100644
  @implementation XeniaSettingsHubViewController {
    xe::ui::IOSWindowedAppContext* app_context_;
    XeniaSettingsStatusHandler on_status_;
-@@ -1641,6 +1779,24 @@ titleForFooterInSection:(NSInteger)section {
+@@ -1641,6 +1921,24 @@ titleForFooterInSection:(NSInteger)section {
    if (shows_close_button_ && !mac) {
      XESetSheetClose(self, self, @selector(closeTapped:));
    }
