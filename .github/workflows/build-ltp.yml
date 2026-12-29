@@ -1,0 +1,233 @@
+name: Build LTP IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Kiem tra patch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: xenios-jp/XeniOS
+          ref: release-v2.4.10-build-12751
+      - uses: actions/checkout@v4
+        with:
+          path: _fork
+          sparse-checkout: ltp.patch
+          sparse-checkout-cone-mode: false
+      - run: git apply --check _fork/ltp.patch
+
+  build-ios:
+    needs: check
+    name: Build iOS arm64
+    # The iOS 27 SDK is needed (crash reporter extension, StateReporting); the
+    # macos-26 image tops out at Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Lay ma XeniOS 2.4.10
+        uses: actions/checkout@v4
+        with:
+          repository: xenios-jp/XeniOS
+          ref: release-v2.4.10-build-12751
+          fetch-depth: 0
+
+      - name: Lay file patch cua fork
+        uses: actions/checkout@v4
+        with:
+          path: _fork
+          sparse-checkout: ltp.patch
+          sparse-checkout-cone-mode: false
+
+      - name: Ap patch
+        run: |
+          mv _fork/ltp.patch "$RUNNER_TEMP/ltp.patch"
+          rm -rf _fork
+          git apply --index "$RUNNER_TEMP/ltp.patch"
+          git -c user.name=ltp -c user.email=ltp@users.noreply.github.com commit -qm "Long Tran Port"
+
+      - name: Select Xcode 27
+        id: xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${xcode}" ]; then
+            echo "::error::No Xcode 27 on this runner:"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "${xcode}"
+          xcodebuild -version
+          # Runner images roll out unevenly, so a job can get an older Xcode;
+          # its compiler cache only serves the same Xcode build.
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+
+      - name: Install Metal Toolchain
+        # Apple's MobileAsset catalog fetch is flaky; retry with backoff.
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if sudo xcodebuild -downloadComponent MetalToolchain; then
+              exit 0
+            fi
+            if [ $attempt -lt 5 ]; then
+              delay=$((attempt * 30))
+              echo "::warning::MetalToolchain download attempt $attempt failed; retrying in ${delay}s"
+              sleep $delay
+            fi
+          done
+          echo "::error::MetalToolchain download failed after 5 attempts"
+          exit 1
+
+      - name: Cache Slang
+        id: cache-slang
+        uses: actions/cache@v4
+        with:
+          path: .slang
+          # Keep in sync with SLANG_VERSION in xenia-build.py.
+          key: ${{ runner.os }}-${{ runner.arch }}-slang-2026.8
+
+      - name: Download Slang
+        if: steps.cache-slang.outputs.cache-hit != 'true'
+        run: ./xenia-build.py slang
+
+      - uses: ./.github/actions/apple-dependencies
+
+      # Compiled objects and ThinLTO code from the last run on this branch, so a
+      # release rebuilds only what changed. Both are keyed by content, never by time.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            .lto-cache
+          key: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-
+
+      - name: Set up the compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ccache
+          {
+            echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store"
+            echo "CCACHE_MAXSIZE=4G"
+            for lang in C CXX OBJC OBJCXX; do echo "CMAKE_${lang}_COMPILER_LAUNCHER=ccache"; done
+          } >> "$GITHUB_ENV"
+          mkdir -p .lto-cache
+          CCACHE_DIR="${GITHUB_WORKSPACE}/.ccache" ccache -z
+
+      # The shader tool is rebuilt only when what it is built from changes: its
+      # source, the build files, glslang and SPIRV-Tools, and Xcode.
+      - name: Key the host shader tool
+        id: host-tool-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$({ xcodebuild -version; cmake --version; git ls-tree HEAD third_party/glslang third_party/SPIRV-Tools third_party/SPIRV-Headers;
+                   cat tools/build/shader_cc.cc CMakeLists.txt third_party/CMakeLists.txt cmake/*.cmake; } | shasum -a 256 | cut -c1-40)"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the host shader tool
+        uses: actions/cache@v4
+        with:
+          path: host-tool
+          key: host-shader-cc-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tool-key.outputs.key }}
+
+      - name: Build the host shader tool
+        # The iOS build runs a native macOS xenia-shader-cc from this revision.
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool=host-tool/xenia-shader-cc
+          if [ ! -x "${tool}" ]; then
+            cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-host --target xenia-shader-cc
+            built="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
+            [ -n "${built}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+            mkdir -p host-tool && cp "${built}" "${tool}"
+          fi
+          echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
+
+      - name: Restore compiled Metal headers
+        id: metal-headers
+        uses: ./.github/actions/apple-shaders
+        with:
+          build-dir: build-ios
+
+      - name: Configure the iOS build
+        env:
+          XENIA_CI_METAL_CACHE_HIT: ${{ steps.metal-headers.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # ThinLTO's object files carry the line tables the crash symbols are made
+          # from (the Release build already has -g); ld64 deletes them after the
+          # link unless told where to keep them, and dsymutil finds none then.
+          mkdir -p build-ios/lto-objects
+          cmake -S . -B build-ios -G "Ninja Multi-Config" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-object_path_lto,${GITHUB_WORKSPACE}/build-ios/lto-objects -Wl,-cache_path_lto,${GITHUB_WORKSPACE}/.lto-cache" \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+            -DCMAKE_CONFIGURATION_TYPES=Release \
+            -DXENIA_BUILD_IOS_TRACE_APP=OFF \
+            -DXENIA_IOS_COMPATIBILITY_DATA_DIR="${GITHUB_WORKSPACE}/build/data_repos/game-compatibility" \
+            -DXENIA_IOS_HOST_SHADER_COMPILER="${XENIA_SHADER_CC}"
+
+      - name: Build and package the IPA
+        shell: bash
+        run: |
+          set -uo pipefail
+          build() {
+            ./tools/build_apple_release.sh \
+              --ios-build-dir build-ios --out scratch/artifacts --channel release \
+              --version 2.4.10 --build-number 12751 --stage stable 2>&1 | tee -a build.log
+          }
+          ok() { build && test -f scratch/artifacts/xenios_ios_iphone_ipad.ipa; }
+          ok && exit 0
+          echo "::warning::Build loi, thu lai lan 2"
+          ok && exit 0
+          echo "::warning::Van loi: bo phan logo va 3 nut trong Cai dat roi build lai. Xem build.log"
+          git checkout HEAD~1 -- src/xenia/ui/ios/settings/ios_settings_hub_view_controller.mm
+          ok
+
+      - name: Luu cache bien dich
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            .lto-cache
+          key: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Tai len build.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Compiler cache hits
+        if: always()
+        shell: bash
+        run: ccache -s | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: "xenios_ios_iphone_ipad"
+          path: "scratch/artifacts/xenios_ios_iphone_ipad.ipa"
+          if-no-files-found: error

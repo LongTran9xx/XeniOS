@@ -12,12 +12,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          WF: apple-publish.yml
+          WF: build-ltp.yml
           JOB: Build iOS arm64
           WAIT: 15
         run: |
           rerun() {
-            gh run rerun "$id" || gh workflow run "$WF" --ref "$branch" -f publish=false
+            gh run rerun "$id" || gh workflow run "$WF" --ref "$branch"
             sleep 60
           }
           while [ "$SECONDS" -lt 20000 ]; do
@@ -33,7 +33,7 @@ jobs:
               echo "Da co IPA: lan chay $id"; exit 0
             elif [ "$status" = completed ]; then
               real=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=latest&per_page=50" \
-                -q '[.jobs[] | select((.name == env.JOB or .name == "Resolve publish metadata")
+                -q '[.jobs[] | select((.name == env.JOB or .name == "Kiem tra patch")
                      and (.conclusion == "failure" or .conclusion == "cancelled")
                      and (.steps | length) > 0)] | length')
               [ "$real" != 0 ] && { echo "Loi build (hoac bi huy tay), xem lan chay $id"; exit 1; }
